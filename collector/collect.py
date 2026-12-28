@@ -248,6 +248,10 @@ def main():
     videos = vault.load(DATA / "videos.json.enc", [], pw)
     channels = vault.load(DATA / "channels.json.enc", {}, pw)
     seen = vault.load(DATA / "seen.json.enc", {}, pw)
+    # Videos to look at again on later runs: premieres that have not aired yet,
+    # and uploads from tracked channels that YouTube had not flagged as spatial
+    # at the first look (the flag can lag behind the upload).
+    pending = vault.load(DATA / "pending.json.enc", {}, pw)
     stats_file = vault.load(DATA / "stats.json.enc", {"runs": []}, pw)
     by_id = {v["id"]: v for v in videos}
 
@@ -294,6 +298,8 @@ def main():
             merged = set(by_id[vid].get("found", [])) | labels
             by_id[vid]["found"] = sorted(merged)
 
+    for vid in pending:
+        found.setdefault(vid, set()).add("pending")
     fresh = [v for v in found if v not in by_id and v not in seen]
     for labels in (found[v] for v in fresh):
         for label in labels:
@@ -322,15 +328,24 @@ def main():
         live = sn.get("liveBroadcastContent", "none")
         title = sn.get("title", "")
         cid = sn.get("channelId", "")
-        reject = (
-            kind is None
-            or live == "upcoming"
-            or (live == "none" and dur < min_dur)
-            or cid in blocked_ch
-            or any(w in title.lower() for w in blocked_words)
-        )
-        if reject:
-            seen[vid] = today
+        if live == "upcoming":
+            pending.setdefault(vid, {"first": today, "why": "upcoming"})
+            continue
+        reason = None
+        if kind is None:
+            reason = "flat"
+        elif live == "none" and dur < min_dur:
+            reason = "short"
+        elif cid in blocked_ch:
+            reason = "blocked"
+        elif any(w in title.lower() for w in blocked_words):
+            reason = "word"
+        if reason == "flat" and "channel" in found[vid] and vid not in pending:
+            pending[vid] = {"first": today, "why": "flat"}  # one more look tomorrow
+            continue
+        pending.pop(vid, None)
+        if reason:
+            seen[vid] = f"{today}|{reason}"
             continue
         labels = found[vid]
         by_id[vid] = {
@@ -385,6 +400,8 @@ def main():
     rows.sort(key=lambda v: v["at"], reverse=True)
     seen_edge = (now - timedelta(days=45)).strftime("%Y-%m-%d")
     seen = {k: d for k, d in seen.items() if d >= seen_edge}
+    pending_edge = (now - timedelta(days=21)).strftime("%Y-%m-%d")
+    pending = {k: p for k, p in pending.items() if p["first"] >= pending_edge and k not in by_id}
     for cid in blocked_ch:
         channels.pop(cid, None)
 
@@ -399,6 +416,7 @@ def main():
         "channels": len(channels),
         "channels_checked": channels_checked,
         "views_refreshed": refreshed,
+        "pending": len(pending),
         "total": len(rows),
         "notes": notes,
         "queries": stats,
@@ -409,6 +427,7 @@ def main():
     vault.save(DATA / "videos.json.enc", rows, pw)
     vault.save(DATA / "channels.json.enc", channels, pw)
     vault.save(DATA / "seen.json.enc", seen, pw)
+    vault.save(DATA / "pending.json.enc", pending, pw)
     vault.save(DATA / "stats.json.enc", stats_file, pw)
     # The page drops these from its own "Hidden" list, so that list only holds
     # channels that are not in the permanent block list yet.
