@@ -346,6 +346,15 @@ def main():
         pending.pop(vid, None)
         if reason:
             seen[vid] = f"{today}|{reason}"
+            if cid in channels:
+                # Keep what the API said about rejected uploads of tracked
+                # channels, to explain later why a video is not in the feed.
+                details = item.get("contentDetails", {})
+                stats_file.setdefault("rejects", []).append({
+                    "id": vid, "day": today, "why": reason, "ch": sn.get("channelTitle", ""),
+                    "title": title, "dim": details.get("dimension"),
+                    "proj": details.get("projection"), "dur": dur, "live": live,
+                })
             continue
         labels = found[vid]
         by_id[vid] = {
@@ -422,6 +431,7 @@ def main():
         "queries": stats,
     }
     stats_file["runs"] = (stats_file.get("runs", []) + [run])[-60:]
+    stats_file["rejects"] = stats_file.get("rejects", [])[-500:]
 
     DATA.mkdir(parents=True, exist_ok=True)
     vault.save(DATA / "videos.json.enc", rows, pw)
